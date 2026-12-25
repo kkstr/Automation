@@ -73,7 +73,9 @@ if docker exec "$runner" sh -c 'wget -q -T 4 -O /dev/null http://1.1.1.1 || wget
 fi
 [ "$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$runner")" = "n8n-test_code " ]
 [ "$(docker network inspect -f '{{.Internal}}' n8n-test_code)" = true ]
-if docker exec "$runner" wget -q -T 4 -O /dev/null http://172.17.0.1:7300/health 2>/dev/null; then echo "code can reach the vault" >&2; exit 1; fi
+for there in 7300/health 11434/api/version; do
+    if docker exec "$runner" wget -q -T 4 -O /dev/null "http://172.17.0.1:$there" 2>/dev/null; then echo "code can reach $there" >&2; exit 1; fi
+done
 echo "ok:      code can't reach the internet or the home network"
 
 main=$(c ps -q n8n)

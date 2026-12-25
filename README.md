@@ -20,7 +20,7 @@ k asked for a container on `pve` that runs n8n (2026-12-26). The settings are Cl
 
 There is no second copy of the data.
 
-**Tailscale only lets connections in, with one exception: the vault.** Tailscale SSH lets in whoever connects from one of k's machines, so a workflow with
+**Tailscale only lets connections in, with two exceptions: the vault, and Ollama on the main PC.** Tailscale SSH lets in whoever connects from one of k's machines, so a workflow with
 a free way out could try to become `root` on `pve`.
 
 ## The vault, read-only
@@ -68,6 +68,32 @@ pct exec 113 -- tailscale serve status     # shows the address
 3. Open the page and make the owner's account, with a password from Dashlane. **Until then, whoever opens it first becomes the owner.**
 4. Save n8n's encryption key in Dashlane. Without it, the logins in a backup can't be read. This shows it: `pct exec 113 -- jq -r .encryptionKey /srv/n8n/config`
 
+## Ollama on the main PC
+
+k asked for it on 2026-12-26. Simple bulk work goes to the RTX 5080 (`gemma4:12b`), which costs nothing. In a workflow it is `http://ollama.internal:11434`, through a forwarder like the vault's,
+`ollama-link`. Ollama has no password and only listens on the PC itself, so Tailscale offers that one port to k's own devices. Once, on the main PC:
+
+```powershell
+tailscale serve --bg --tcp 11434 tcp://127.0.0.1:11434     # to undo it: tailscale serve --tcp=11434 off
+```
+
+- **The PC sleeps when it isn't needed.** A workflow first asks whether Ollama is there, and has another way if not.
+- `keep_alive: 0` in a question gives the graphics memory back at once, so that it doesn't get in the way of a game or SOLIDWORKS.
+
+## Workflows
+
+| File | What | State |
+| --- | --- | --- |
+| [vault-summary.json](workflows/vault-summary.json) | At 18:00 it reads the vault's log of the last 24 hours, and Ollama sums it up. If the main PC sleeps, Claude does. It only reads. The summary stays in n8n, under **Executions** | In n8n since 2026-12-26. Off until k publishes it |
+
+To bring one in, or back to what is here (this replaces the one in n8n), on `pve`. The credentials in the file are only names and numbers, without the keys:
+
+```bash
+pct push 113 vault-summary.json /tmp/w.json
+pct exec 113 -- docker cp /tmp/w.json n8n-n8n-1:/tmp/w.json
+pct exec 113 -- docker exec n8n-n8n-1 n8n import:workflow --input=/tmp/w.json
+```
+
 ## Build it again, or change it
 
 From a clone on the main PC, copy the files to `pve`:
@@ -93,7 +119,8 @@ bash Automation/test.sh               # tries it with a second, empty n8n that i
 On 2026-12-26: making it from nothing, running `create.sh` again, a restart of the container, and everything in [test.sh](test.sh): JavaScript and Python steps
 run, they can't reach the internet or the home network, n8n reaches the vault and gets nothing there without a key, and n8n works after a restart. The test takes about a minute and a half, mostly n8n starting twice.
 
-The same day k listed the vault's files from an HTTP Request step, and got an answer from Claude through an SSH step.
+The same day k listed the vault's files from an HTTP Request step, and got an answer from Claude through an SSH step. The vault summary ran both ways:
+Ollama took 18 seconds, and Claude 7 with the link to the main PC closed.
 
-**Not tried:** a change to the vault with n8n's key, which must be refused, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
+**Not tried:** the vault summary at its own time, a main PC that really sleeps, a change to the vault with n8n's key, which must be refused, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
 container stops or its disk gets full.
