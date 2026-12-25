@@ -95,5 +95,5 @@ run, they can't reach the internet or the home network, n8n reaches the vault an
 
 The same day k listed the vault's files from an HTTP Request step, and got an answer from Claude through an SSH step.
 
-**Not tried:** a change to the vault with n8n's key, which must be refused, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
-container stops or its disk gets full.
+**Not tried:** a change to the vault with n8n's key, which must be refused, an upgrade, and bringing back a copy of the data. `pve` reports when the container stops or its disk gets full.
+The Pi's check that n8n answers is written in [VaultAssist](https://github.com/kkstr/VaultAssist/blob/main/gatus/README.md), not installed yet.
