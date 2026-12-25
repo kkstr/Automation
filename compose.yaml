@@ -8,6 +8,8 @@ services:
     # Only inside the container, so nothing at home reaches it. Tailscale does: with encryption on 443, and also straight to this port.
     ports: ["127.0.0.1:5678:5678"]
     networks: [out, code]
+    # http://vault:7300 is the vault. create.sh makes the forwarder that listens there, and it goes nowhere else.
+    extra_hosts: ["vault:172.17.0.1"]
     volumes: ["/srv/n8n:/home/node/.n8n"]
     environment:
       N8N_HOST: ${N8N_NAME}

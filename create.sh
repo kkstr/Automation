@@ -41,7 +41,7 @@ home_address() { inside hostname -I | tr ' ' '\n' | grep -m1 '^192\.168\.0\.'; }
 closed_at_home() {
     local a; a=$(home_address) || return 1
     ping -c 1 -W 2 "$a" >/dev/null || return 1 # Otherwise "unreachable" would look like "closed".
-    local port; for port in 22 443 5678 5679; do ! timeout 3 bash -c "</dev/tcp/$a/$port" 2>/dev/null || return 1; done
+    local port; for port in 22 443 5678 5679 7300; do ! timeout 3 bash -c "</dev/tcp/$a/$port" 2>/dev/null || return 1; done
 }
 same_compose() { [ "$(inside cat /opt/n8n/compose.yaml)" = "$(cat "$here/compose.yaml")" ]; }
 right_versions() { # What runs is what compose.yaml says.
@@ -57,6 +57,49 @@ served() { # And not to the whole internet, which Tailscale calls Funnel.
 }
 own_dns() { [ "$(inside awk '$1 == "nameserver" {print $2}' /etc/resolv.conf | paste -sd' ')" = "9.9.9.9 149.112.112.112" ]; }
 updates_itself() { [ "$(inside apt-config dump Unattended-Upgrade::Origins-Pattern | grep -cE 'origin=(Docker|Tailscale)"')" = 2 ]; }
+# The only way out over Tailscale: from n8n to the vault's port, and nowhere else.
+link_files() { inside sh -c 'cat /etc/systemd/system/vault-link.socket /etc/systemd/system/vault-link@.service /usr/local/sbin/vault-link' 2>/dev/null; }
+link_text() { link_socket; link_service; link_program; }
+link_is_right() { [ "$(link_files)" = "$(link_text)" ] && inside systemctl is-active vault-link.socket; }
+reaches_vault() { [ "$(compose exec -T n8n wget -q -T 10 -O- http://vault:7300/health)" = ok ]; }
+link_socket() {
+    cat <<'END'
+# Written by Automation/create.sh.
+[Unit]
+Description=Lets n8n reach the vault, and nothing else on Tailscale
+[Socket]
+# Docker's own address in this container.
+ListenStream=172.17.0.1:7300
+FreeBind=yes
+Accept=yes
+MaxConnections=32
+[Install]
+WantedBy=sockets.target
+END
+}
+link_service() {
+    cat <<'END'
+# Written by Automation/create.sh.
+[Unit]
+Description=One connection from n8n to the vault
+CollectMode=inactive-or-failed
+[Service]
+ExecStart=/usr/local/sbin/vault-link
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+END
+}
+link_program() {
+    cat <<'END'
+#!/bin/sh
+# Written by Automation/create.sh. systemd starts it for each connection. Only Docker's addresses get through, not the home network.
+case $REMOTE_ADDR in
+    172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) exec tailscale nc vault 7300 ;;
+    *) echo "refused $REMOTE_ADDR" >&2; exit 1 ;;
+esac
+END
+}
 knows_name() { inside grep -qxF "N8N_NAME=$1" /opt/n8n/.env; }
 
 works() {
@@ -74,7 +117,7 @@ works() {
     result "$(yes_if both_run)" "both run"
     result "$(yes_if answers)" "n8n answers inside the container"
     result "$(yes_if closed_at_home)" "nothing answers at its home address"
-    result "$(yes_if only_inbound)" "Tailscale only lets connections in, and gives workflows no way to the other machines"
+    result "$(yes_if only_inbound)" "Tailscale itself only lets connections in"
     local dns; dns=$(tail_name) || dns=
     if [ -z "$dns" ]; then
         echo "to do:   k connects it to Tailscale, then runs this again with --apply: pct exec $id -- tailscale up --hostname $name --accept-dns=false"
@@ -82,6 +125,8 @@ works() {
         return 0
     fi
     result "$(yes_if knows_name "$dns")" "n8n knows its own address"
+    result "$(yes_if link_is_right)" "the link to the vault is the one here"
+    result "$(yes_if reaches_vault)" "n8n reaches the vault through it"
     result "$(yes_if served)" "Tailscale passes https://$name on to it"
 }
 
@@ -152,6 +197,15 @@ if ! own_dns || ! updates_itself; then
     echo "Restarting the container, so that it uses Quad9."
     pct reboot "$id"
     for _ in $(seq 60); do if own_dns 2>/dev/null && inside docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+fi
+
+if ! link_is_right >/dev/null 2>&1; then
+    link_socket | inside sh -c 'cat >/etc/systemd/system/vault-link.socket'
+    link_service | inside sh -c 'cat >/etc/systemd/system/vault-link@.service'
+    link_program | inside sh -c 'cat >/usr/local/sbin/vault-link && chmod 755 /usr/local/sbin/vault-link'
+    inside systemctl daemon-reload
+    inside systemctl enable -q vault-link.socket
+    inside systemctl restart vault-link.socket
 fi
 
 # Number 1000 is the user "node" in n8n's image. .env has the runner's password, which nothing outside the container needs.

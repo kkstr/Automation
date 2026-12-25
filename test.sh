@@ -73,7 +73,15 @@ if docker exec "$runner" sh -c 'wget -q -T 4 -O /dev/null http://1.1.1.1 || wget
 fi
 [ "$(docker inspect -f '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$runner")" = "n8n-test_code " ]
 [ "$(docker network inspect -f '{{.Internal}}' n8n-test_code)" = true ]
+if docker exec "$runner" wget -q -T 4 -O /dev/null http://172.17.0.1:7300/health 2>/dev/null; then echo "code can reach the vault" >&2; exit 1; fi
 echo "ok:      code can't reach the internet or the home network"
+
+main=$(c ps -q n8n)
+[ "$(docker exec "$main" wget -q -T 10 -O- http://vault:7300/health)" = ok ]
+answer=$(docker exec "$main" wget -T 10 -O /dev/null http://vault:7300/api/v1/files 2>&1) || true
+grep -q ' 401 ' <<<"$answer"
+if docker exec "$main" wget -q -T 4 -O /dev/null http://100.109.203.88:7300/health 2>/dev/null; then echo "n8n has another way onto Tailscale" >&2; exit 1; fi
+echo "ok:      n8n reaches the vault only through the link, and gets nothing there without a key"
 
 c restart n8n 2>/dev/null
 for _ in $(seq 60); do if curl -fsS -o /dev/null "$url/webhook/t-javaScript" 2>/dev/null; then break; fi; sleep 1; done

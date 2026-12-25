@@ -9,7 +9,7 @@ k asked for a container on `pve` that runs n8n (2026-12-26). The settings are Cl
 | --- | --- |
 | Where | Container 113, `n8n`, on `pve`. Debian 13, without rights on the node, 4 threads, 4 GB memory, 32 GB disk |
 | Program | n8n 3.7.6 in Docker, because n8n 3 isn't offered in another way. The versions are fixed in [compose.yaml](compose.yaml) |
-| Page | `https://n8n.` and the rest of k's Tailscale name, once k has connected it. Only over Tailscale, where port 5678 answers too |
+| Page | `https://n8n.` and the rest of k's Tailscale name. Only over Tailscale, where port 5678 answers too. k connected it and made the owner's account on 2026-12-26 |
 | Updates | Debian, Docker and Tailscale by themselves, which can restart n8n for a moment. n8n only by hand, see below |
 | Names | It asks Quad9, not Pi-hole, so it doesn't need `pve2` |
 | At home | Nothing answers at its home address, which the modem picks. It needs no reservation |
@@ -20,10 +20,37 @@ k asked for a container on `pve` that runs n8n (2026-12-26). The settings are Cl
 
 There is no second copy of the data.
 
-**Tailscale only lets connections in.** Workflows can't reach the vault yet, because it only answers on Tailscale. That is on purpose: Tailscale SSH
-lets in whoever connects from one of k's machines, so a workflow with that way out could try to become `root` on `pve`. It needs rules in Tailscale first.
+**Tailscale only lets connections in, with one exception: the vault.** Tailscale SSH lets in whoever connects from one of k's machines, so a workflow with
+a free way out could try to become `root` on `pve`.
+
+## The vault, read-only
+
+k asked for a read-only link (2026-12-26). In a workflow the vault is `http://vault:7300`. A small forwarder in the container, `vault-link`, listens there
+for n8n only and connects to that one port. Code steps can't use it. **What makes it read-only is the key:** the vault refuses every change with one that was made
+with `--read-only`. k makes it once, on `vault`:
+
+```bash
+sudo pdmlite key-add n8n --read-only
+```
+
+In n8n: **Credentials > Header Auth**, name `Authorization`, value `Bearer ` and the key. Then an HTTP Request step with it, such as
+`GET http://vault:7300/api/v1/files`. To take it back: `sudo pdmlite key-revoke n8n`.
+
+## Claude, with k's subscription
+
+n8n's own Claude steps need an API key, which is billed separately. Instead, n8n asks Claude Code on `vault` over SSH (k, 2026-12-26). Claude Code that is signed in with a
+subscription [uses the subscription's limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-plan), which it shares with k's own use.
+
+[n8n-claude.sh](https://github.com/kkstr/VaultServer/blob/main/setup/n8n-claude.sh) sets it up on `vault`. In n8n, an **SSH** credential with a private key: host `192.168.0.110`, port 22, user `agent`. Then
+an SSH step, **Execute Command**, with the question itself as the command. The answer is JSON in `stdout`, and `result` in it is the text.
+
+- What n8n sends is only ever a question. Claude has no tools there: it can't read files, run anything or reach the vault. A workflow gives it what it needs in the question.
+- **Text from outside, such as an email, can try to steer the answer.** So a workflow never deletes, sends or orders by an answer alone: k approves first.
+- One question at a time, 10 minutes each at most.
 
 ## Connect it, once
+
+Done on 2026-12-26. After a rebuild it is needed again.
 
 On `pve`. The first command shows a link, which k opens and approves. The second makes the page:
 
@@ -62,7 +89,7 @@ bash Automation/test.sh               # tries it with a second, empty n8n that i
 ## What has been tried
 
 On 2026-12-26: making it from nothing, running `create.sh` again, a restart of the container, and everything in [test.sh](test.sh): JavaScript and Python steps
-run, they can't reach the internet or the home network, and n8n works after a restart. The test takes about a minute and a half, mostly n8n starting twice.
+run, they can't reach the internet or the home network, n8n reaches the vault and gets nothing there without a key, and n8n works after a restart. The test takes about a minute and a half, mostly n8n starting twice.
 
-**Not tried:** Tailscale and the page, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
+**Not tried:** a workflow with the vault's key, one that asks Claude, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
 container stops or its disk gets full.
