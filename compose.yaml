@@ -1,0 +1,46 @@
+# n8n and the separate program that runs the code in its Code steps. create.sh copies this to /opt/n8n in container 113.
+# Both images must have the same version. The digest makes sure that a version is always the same files.
+name: n8n
+services:
+  n8n:
+    image: docker.io/n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+    restart: unless-stopped
+    # Only inside the container, so nothing at home reaches it. Tailscale does: with encryption on 443, and also straight to this port.
+    ports: ["127.0.0.1:5678:5678"]
+    networks: [out, code]
+    volumes: ["/srv/n8n:/home/node/.n8n"]
+    environment:
+      N8N_HOST: ${N8N_NAME}
+      N8N_EDITOR_BASE_URL: https://${N8N_NAME}/
+      N8N_WEBHOOK_URL: https://${N8N_NAME}/
+      N8N_PROXY_HOPS: "1"
+      GENERIC_TIMEZONE: Australia/Sydney
+      TZ: Australia/Sydney
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_RUNNERS_MODE: external
+      N8N_RUNNERS_BROKER_LISTEN_ADDRESS: 0.0.0.0
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:?}
+      # This replaces n8n's own list, so its two are repeated: commands, watching files, and reading or writing files.
+      NODES_EXCLUDE: '["n8n-nodes-base.executeCommand","n8n-nodes-base.localFileTrigger","n8n-nodes-base.readWriteFile"]'
+    mem_limit: 2g
+    security_opt: ["no-new-privileges:true"]
+    logging: &logging
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+  runners:
+    image: docker.io/n8nio/runners:3.7.6@sha256:1f05131bfb134baeb44e393528e178e5d3e85457fa1b47312c089198035f0c44
+    restart: unless-stopped
+    depends_on: [n8n]
+    networks: [code]
+    environment:
+      N8N_RUNNERS_TASK_BROKER_URI: http://n8n:5679
+      N8N_RUNNERS_AUTH_TOKEN: ${N8N_RUNNERS_AUTH_TOKEN:?}
+    mem_limit: 1g
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+networks:
+  out:
+  # No way out: code in a workflow only reaches n8n. Fetching something is for n8n's own HTTP step.
+  code:
+    internal: true
