@@ -47,6 +47,8 @@ an SSH step, **Execute Command**, with the question itself as the command. The a
 - What n8n sends is only ever a question. Claude has no tools there: it can't read files, run anything or reach the vault. A workflow gives it what it needs in the question.
 - **Text from outside, such as an email, can try to steer the answer.** So a workflow never deletes, sends or orders by an answer alone: k approves first.
 - One question at a time, 10 minutes each at most.
+- The subscription's token was made on 2026-12-26 and lasts a year. Before it ends, on `vault`: `sudo -iu agent claude setup-token`, then `n8n-claude.sh --token`.
+- `total_cost_usd` in an answer is what it would cost with an API key. With the subscription it isn't billed.
 
 ## Connect it, once
 
@@ -91,5 +93,7 @@ bash Automation/test.sh               # tries it with a second, empty n8n that i
 On 2026-12-26: making it from nothing, running `create.sh` again, a restart of the container, and everything in [test.sh](test.sh): JavaScript and Python steps
 run, they can't reach the internet or the home network, n8n reaches the vault and gets nothing there without a key, and n8n works after a restart. The test takes about a minute and a half, mostly n8n starting twice.
 
-**Not tried:** a workflow with the vault's key, one that asks Claude, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
+The same day k listed the vault's files from an HTTP Request step, and got an answer from Claude through an SSH step.
+
+**Not tried:** a change to the vault with n8n's key, which must be refused, an upgrade, and bringing back a copy of the data. The Pi doesn't check n8n itself yet, but `pve` reports it when the
 container stops or its disk gets full.
