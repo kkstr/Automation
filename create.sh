@@ -41,7 +41,7 @@ home_address() { inside hostname -I | tr ' ' '\n' | grep -m1 '^192\.168\.0\.'; }
 closed_at_home() {
     local a; a=$(home_address) || return 1
     ping -c 1 -W 2 "$a" >/dev/null || return 1 # Otherwise "unreachable" would look like "closed".
-    local port; for port in 22 443 5678 5679 7300; do ! timeout 3 bash -c "</dev/tcp/$a/$port" 2>/dev/null || return 1; done
+    local port; for port in 22 443 5678 5679 7300 11434; do ! timeout 3 bash -c "</dev/tcp/$a/$port" 2>/dev/null || return 1; done
 }
 same_compose() { [ "$(inside cat /opt/n8n/compose.yaml)" = "$(cat "$here/compose.yaml")" ]; }
 right_versions() { # What runs is what compose.yaml says.
@@ -57,19 +57,16 @@ served() { # And not to the whole internet, which Tailscale calls Funnel.
 }
 own_dns() { [ "$(inside awk '$1 == "nameserver" {print $2}' /etc/resolv.conf | paste -sd' ')" = "9.9.9.9 149.112.112.112" ]; }
 updates_itself() { [ "$(inside apt-config dump Unattended-Upgrade::Origins-Pattern | grep -cE 'origin=(Docker|Tailscale)"')" = 2 ]; }
-# The only way out over Tailscale: from n8n to the vault's port, and nowhere else.
-link_files() { inside sh -c 'cat /etc/systemd/system/vault-link.socket /etc/systemd/system/vault-link@.service /usr/local/sbin/vault-link' 2>/dev/null; }
-link_text() { link_socket; link_service; link_program; }
-link_is_right() { [ "$(link_files)" = "$(link_text)" ] && inside systemctl is-active vault-link.socket; }
-reaches_vault() { [ "$(compose exec -T n8n wget -q -T 10 -O- http://vault:7300/health)" = ok ]; }
-link_socket() {
-    cat <<'END'
+# The only ways out over Tailscale: from n8n to one port of the vault, and one of the main PC. NAME MACHINE PORT.
+links=("vault-link vault 7300" "ollama-link 100.78.200.119 11434")
+link_socket() { # NAME MACHINE PORT
+    cat <<END
 # Written by Automation/create.sh.
 [Unit]
-Description=Lets n8n reach the vault, and nothing else on Tailscale
+Description=Lets n8n reach port $3 of $2 over Tailscale, and nothing else there
 [Socket]
 # Docker's own address in this container.
-ListenStream=172.17.0.1:7300
+ListenStream=172.17.0.1:$3
 FreeBind=yes
 Accept=yes
 MaxConnections=32
@@ -78,28 +75,37 @@ WantedBy=sockets.target
 END
 }
 link_service() {
-    cat <<'END'
+    cat <<END
 # Written by Automation/create.sh.
 [Unit]
-Description=One connection from n8n to the vault
+Description=One connection from n8n to port $3 of $2
 CollectMode=inactive-or-failed
 [Service]
-ExecStart=/usr/local/sbin/vault-link
+ExecStart=/usr/local/sbin/$1
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 END
 }
 link_program() {
-    cat <<'END'
+    cat <<END
 #!/bin/sh
 # Written by Automation/create.sh. systemd starts it for each connection. Only Docker's addresses get through, not the home network.
-case $REMOTE_ADDR in
-    172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) exec tailscale nc vault 7300 ;;
-    *) echo "refused $REMOTE_ADDR" >&2; exit 1 ;;
+case \$REMOTE_ADDR in
+    172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) exec tailscale nc $2 $3 ;;
+    *) echo "refused \$REMOTE_ADDR" >&2; exit 1 ;;
 esac
 END
 }
+link_text() { link_socket "$@"; link_service "$@"; link_program "$@"; }
+link_is_right() {
+    [ "$(inside cat "/etc/systemd/system/$1.socket" "/etc/systemd/system/$1@.service" "/usr/local/sbin/$1" 2>/dev/null)" = "$(link_text "$@")" ] &&
+        inside systemctl is-active "$1.socket"
+}
+# shellcheck disable=SC2086 # Each link is three words.
+links_are_right() { local link; for link in "${links[@]}"; do link_is_right $link || return 1; done; }
+reaches_vault() { [ "$(compose exec -T n8n wget -q -T 10 -O- http://vault:7300/health)" = ok ]; }
+reaches_ollama() { compose exec -T n8n wget -q -T 10 -O- http://ollama.internal:11434/api/version | grep version; }
 knows_name() { inside grep -qxF "N8N_NAME=$1" /opt/n8n/.env; }
 
 works() {
@@ -125,8 +131,10 @@ works() {
         return 0
     fi
     result "$(yes_if knows_name "$dns")" "n8n knows its own address"
-    result "$(yes_if link_is_right)" "the link to the vault is the one here"
+    result "$(yes_if links_are_right)" "the links to the vault and the main PC are the ones here"
     result "$(yes_if reaches_vault)" "n8n reaches the vault through it"
+    # Not a fault, because the main PC sleeps when it isn't needed.
+    if reaches_ollama >/dev/null 2>&1; then echo "ok:      n8n reaches Ollama on the main PC"; else echo "note:    Ollama on the main PC doesn't answer now"; fi
     result "$(yes_if served)" "Tailscale passes https://$name on to it"
 }
 
@@ -199,14 +207,17 @@ if ! own_dns || ! updates_itself; then
     for _ in $(seq 60); do if own_dns 2>/dev/null && inside docker info >/dev/null 2>&1; then break; fi; sleep 1; done
 fi
 
-if ! link_is_right >/dev/null 2>&1; then
-    link_socket | inside sh -c 'cat >/etc/systemd/system/vault-link.socket'
-    link_service | inside sh -c 'cat >/etc/systemd/system/vault-link@.service'
-    link_program | inside sh -c 'cat >/usr/local/sbin/vault-link && chmod 755 /usr/local/sbin/vault-link'
+for link in "${links[@]}"; do
+    # shellcheck disable=SC2086
+    set -- $link
+    if link_is_right "$@" >/dev/null 2>&1; then continue; fi
+    link_socket "$@" | inside sh -c "cat >/etc/systemd/system/$1.socket"
+    link_service "$@" | inside sh -c "cat >/etc/systemd/system/$1@.service"
+    link_program "$@" | inside sh -c "cat >/usr/local/sbin/$1 && chmod 755 /usr/local/sbin/$1"
     inside systemctl daemon-reload
-    inside systemctl enable -q vault-link.socket
-    inside systemctl restart vault-link.socket
-fi
+    inside systemctl enable -q "$1.socket"
+    inside systemctl restart "$1.socket"
+done
 
 # Number 1000 is the user "node" in n8n's image. .env has the runner's password, which nothing outside the container needs.
 dns=$(tail_name) || dns=
