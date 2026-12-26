@@ -1,0 +1,460 @@
+[
+  {
+    "id": "improveApprove01",
+    "name": "Improvement approval",
+    "active": false,
+    "settings": {
+      "executionOrder": "v1",
+      "timezone": "Australia/Sydney"
+    },
+    "nodes": [
+      {
+        "id": "ia-1",
+        "name": "Open the page",
+        "type": "n8n-nodes-base.formTrigger",
+        "typeVersion": 2.8,
+        "position": [
+          0,
+          100
+        ],
+        "parameters": {
+          "authentication": "none",
+          "formTitle": "Improvements",
+          "formDescription": "What the nightly review found. Nothing is sent to GitHub until you say yes to it.",
+          "formFields": {
+            "values": []
+          },
+          "options": {
+            "path": "improvements",
+            "buttonLabel": "Show them",
+            "appendAttribution": false
+          }
+        },
+        "webhookId": "improvements"
+      },
+      {
+        "id": "ia-2",
+        "name": "Table of findings",
+        "type": "n8n-nodes-base.dataTable",
+        "typeVersion": 1.1,
+        "position": [
+          220,
+          100
+        ],
+        "parameters": {
+          "resource": "table",
+          "operation": "create",
+          "tableName": "improvements",
+          "columns": {
+            "column": [
+              {
+                "name": "repo",
+                "type": "string"
+              },
+              {
+                "name": "path",
+                "type": "string"
+              },
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "kind",
+                "type": "string"
+              },
+              {
+                "name": "priority",
+                "type": "number"
+              },
+              {
+                "name": "why",
+                "type": "string"
+              },
+              {
+                "name": "change",
+                "type": "string"
+              },
+              {
+                "name": "state",
+                "type": "string"
+              },
+              {
+                "name": "url",
+                "type": "string"
+              }
+            ]
+          },
+          "options": {
+            "createIfNotExists": true
+          }
+        },
+        "executeOnce": true
+      },
+      {
+        "id": "ia-3",
+        "name": "Waiting for k",
+        "type": "n8n-nodes-base.dataTable",
+        "typeVersion": 1.1,
+        "position": [
+          440,
+          100
+        ],
+        "parameters": {
+          "resource": "row",
+          "operation": "get",
+          "dataTableId": {
+            "__rl": true,
+            "mode": "name",
+            "value": "improvements"
+          },
+          "matchType": "allConditions",
+          "filters": {
+            "conditions": [
+              {
+                "keyName": "state",
+                "condition": "eq",
+                "keyValue": "new"
+              }
+            ]
+          },
+          "returnAll": true
+        },
+        "executeOnce": true,
+        "alwaysOutputData": true
+      },
+      {
+        "id": "ia-4",
+        "name": "Page",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          660,
+          100
+        ],
+        "parameters": {
+          "jsCode": "const LEAVE = 'Decide later', YES = 'Yes, do this', NO = 'No, never mention it again';\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst rows = $input.all().map(r => r.json).filter(r => r.title);\nrows.sort((a, b) => a.priority - b.priority || a.id - b.id);\nconst shown = rows.slice(0, 10);\nconst fields = shown.flatMap(r => [\n  { fieldType: 'html', fieldLabel: 'text' + r.id, html:\n    `<p><b>#${r.id} ${esc(r.title)}</b><br>${esc(r.repo)}, ${esc(r.path)}<br>${esc(r.kind)}, priority ${r.priority}${r.kind === 'security' ? '. <b>Stays private:</b> it never becomes a public issue' : ''}</p><p>${esc(r.why)}</p><p><b>Change:</b> ${esc(r.change)}</p>` },\n  { fieldType: 'radio', fieldLabel: `#${r.id} Your decision`, fieldOptions: { values: [LEAVE, YES, NO].map(option => ({ option })) } },\n]);\nif (!fields.length) fields.push({ fieldType: 'html', fieldLabel: 'none', html: '<p>Nothing is waiting for you.</p>' });\nreturn [{ json: { fields, shown, waiting: rows.length } }];"
+        }
+      },
+      {
+        "id": "ia-5",
+        "name": "k decides",
+        "type": "n8n-nodes-base.form",
+        "typeVersion": 2.6,
+        "position": [
+          880,
+          100
+        ],
+        "parameters": {
+          "operation": "page",
+          "defineForm": "json",
+          "jsonOutput": "={{ JSON.stringify($json.fields) }}",
+          "options": {
+            "formTitle": "={{ $json.waiting }} waiting",
+            "formDescription": "={{ $json.waiting > $json.shown.length ? \"The \" + $json.shown.length + \" most important. Open the page again for more.\" : \"\" }} Yes makes a public issue on GitHub.",
+            "buttonLabel": "Save"
+          }
+        }
+      },
+      {
+        "id": "ia-6",
+        "name": "Decisions",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1100,
+          100
+        ],
+        "parameters": {
+          "jsCode": "const answers = $input.first().json;\nconst rows = Object.fromEntries($('Page').first().json.shown.map(r => [r.id, r]));\n// An @name on GitHub sends that person a message, so it is taken apart.\nconst calm = s => String(s ?? '').replace(/@(?=\\w)/g, '@\\u200b');\nconst out = [];\nfor (const [label, answer] of Object.entries(answers)) {\n  const row = rows[/^#(\\d+) /.exec(label)?.[1]];\n  if (!row || typeof answer !== 'string') continue;\n  const yes = answer.startsWith('Yes'), no = answer.startsWith('No');\n  if (!yes && !no) continue;\n  const issue = yes && row.kind !== 'security';\n  out.push({ json: {\n    id: row.id, repo: row.repo, issue, state: no ? 'dismissed' : 'accepted',\n    body: issue ? {\n      title: calm(row.title),\n      body: `**File:** \\`${row.path}\\`\\n\\n${calm(row.why)}\\n\\n**Proposed change:** ${calm(row.change)}\\n\\n---\\nFound by the nightly review in n8n, and approved by k. Check it against the current code before changing anything.`,\n      labels: [{ bug: 'bug', docs: 'documentation' }[row.kind] ?? 'enhancement'],\n    } : null,\n  } });\n}\nreturn out.length ? out : [{ json: { id: 0, issue: false, state: 'none' } }];"
+        }
+      },
+      {
+        "id": "ia-7",
+        "name": "Make an issue?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1320,
+          0
+        ],
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "combinator": "and",
+            "conditions": [
+              {
+                "id": "c1",
+                "leftValue": "={{ $json.issue }}",
+                "rightValue": "",
+                "operator": {
+                  "type": "boolean",
+                  "operation": "true",
+                  "singleValue": true
+                }
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "ia-8",
+        "name": "Make the issue",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1540,
+          -100
+        ],
+        "parameters": {
+          "method": "POST",
+          "url": "=https://api.github.com/repos/kkstr/{{ $json.repo }}/issues",
+          "authentication": "genericCredentialType",
+          "genericAuthType": "httpHeaderAuth",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.body) }}",
+          "options": {
+            "timeout": 30000
+          }
+        },
+        "onError": "continueErrorOutput"
+      },
+      {
+        "id": "ia-9",
+        "name": "Keep its address",
+        "type": "n8n-nodes-base.dataTable",
+        "typeVersion": 1.1,
+        "position": [
+          1760,
+          -100
+        ],
+        "parameters": {
+          "resource": "row",
+          "operation": "update",
+          "dataTableId": {
+            "__rl": true,
+            "mode": "name",
+            "value": "improvements"
+          },
+          "matchType": "allConditions",
+          "filters": {
+            "conditions": [
+              {
+                "keyName": "id",
+                "condition": "eq",
+                "keyValue": "={{ $('Make an issue?').item.json.id }}"
+              }
+            ]
+          },
+          "columns": {
+            "mappingMode": "defineBelow",
+            "value": {
+              "state": "issue",
+              "url": "={{ $json.html_url }}"
+            },
+            "matchingColumns": [],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false,
+            "schema": [
+              {
+                "id": "state",
+                "displayName": "state",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true
+              },
+              {
+                "id": "url",
+                "displayName": "url",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "ia-10",
+        "name": "Keep the decision",
+        "type": "n8n-nodes-base.dataTable",
+        "typeVersion": 1.1,
+        "position": [
+          1540,
+          100
+        ],
+        "parameters": {
+          "resource": "row",
+          "operation": "update",
+          "dataTableId": {
+            "__rl": true,
+            "mode": "name",
+            "value": "improvements"
+          },
+          "matchType": "allConditions",
+          "filters": {
+            "conditions": [
+              {
+                "keyName": "id",
+                "condition": "eq",
+                "keyValue": "={{ $json.id }}"
+              }
+            ]
+          },
+          "columns": {
+            "mappingMode": "defineBelow",
+            "value": {
+              "state": "={{ $json.state }}"
+            },
+            "matchingColumns": [],
+            "attemptToConvertTypes": false,
+            "convertFieldsToString": false,
+            "schema": [
+              {
+                "id": "state",
+                "displayName": "state",
+                "required": false,
+                "defaultMatch": false,
+                "display": true,
+                "type": "string",
+                "canBeUsedToMatch": true
+              }
+            ]
+          },
+          "options": {}
+        }
+      },
+      {
+        "id": "ia-11",
+        "name": "Done",
+        "type": "n8n-nodes-base.form",
+        "typeVersion": 2.6,
+        "position": [
+          1320,
+          300
+        ],
+        "parameters": {
+          "operation": "completion",
+          "respondWith": "text",
+          "completionTitle": "Saved",
+          "completionMessage": "={{ (() => { const d = $('Decisions').all().map(i => i.json); const asked = d.filter(x => x.issue).length; const made = $('Keep its address').isExecuted ? $('Keep its address').all().length : 0; const n = s => d.filter(x => x.state === s && !x.issue).length; return made + ' issues made, ' + n('accepted') + ' kept private, ' + n('dismissed') + ' dismissed.' + (asked > made ? ' ' + (asked - made) + ' could not be made on GitHub and are still waiting. Executions in n8n shows why.' : ''); })() }}",
+          "options": {}
+        }
+      }
+    ],
+    "connections": {
+      "Open the page": {
+        "main": [
+          [
+            {
+              "node": "Table of findings",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Table of findings": {
+        "main": [
+          [
+            {
+              "node": "Waiting for k",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Waiting for k": {
+        "main": [
+          [
+            {
+              "node": "Page",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Page": {
+        "main": [
+          [
+            {
+              "node": "k decides",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "k decides": {
+        "main": [
+          [
+            {
+              "node": "Decisions",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Decisions": {
+        "main": [
+          [
+            {
+              "node": "Make an issue?",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Done",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Make an issue?": {
+        "main": [
+          [
+            {
+              "node": "Make the issue",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Keep the decision",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Make the issue": {
+        "main": [
+          [
+            {
+              "node": "Keep its address",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    }
+  }
+]
